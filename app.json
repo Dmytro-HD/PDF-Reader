@@ -1,0 +1,53 @@
+{
+  "expo": {
+    "name": "PDF Reader",
+    "slug": "pdf-reader",
+    "version": "0.2.0",
+    "scheme": "pdf-reader",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "platforms": ["android"],
+    "android": {
+      "package": "com.dmytrohd.pdfreader",
+      "allowBackup": false,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "category": ["DEFAULT", "BROWSABLE"],
+          "data": [
+            {
+              "scheme": "content",
+              "mimeType": "application/pdf"
+            },
+            {
+              "scheme": "file",
+              "mimeType": "application/pdf"
+            }
+          ]
+        },
+        {
+          "action": "SEND",
+          "category": ["DEFAULT"],
+          "data": [
+            {
+              "mimeType": "application/pdf"
+            }
+          ]
+        }
+      ],
+      "versionCode": 2
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-asset",
+      "expo-sharing",
+      "./plugins/with-short-cmake-paths",
+      "./plugins/with-pdf-intents"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
