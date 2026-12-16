@@ -73,7 +73,15 @@ let queued = false;
 let positionTimer: ReturnType<typeof setTimeout> | undefined;
 let errorSent = false;
 let layoutWidth = 0;
-const tileHeight = 768;
+const tileHeight = 512;
+const residentPages = new Set<Page>();
+let cleaning = false;
+let suspended = false;
+let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+function updateTouchAction() {
+  pagesEl.style.touchAction =
+    renderOptions.panZoomedPage && prefs.width > 1 ? "none" : "pan-y";
+}
 
 function fail(error: unknown) {
   if (errorSent) return;
@@ -118,6 +126,8 @@ function reportPosition() {
   send("position", current);
 }
 function clearTiles(page: Page) {
+  residentPages.delete(page);
+  if (!page.tiles.size) return;
   for (const tile of page.tiles.values()) {
     tile.task?.cancel();
     tile.canvas.remove();
@@ -129,6 +139,7 @@ function clearTiles(page: Page) {
 function layout(anchor: Position) {
   if (!pdf || pages.length !== pdf.numPages) return;
   generation++;
+  updateTouchAction();
   current = normalizePosition(anchor, pages.length);
   let top = 0;
   const width = pagesEl.clientWidth;
@@ -188,19 +199,29 @@ function queueRender() {
   });
 }
 function renderVisible() {
-  if (!pdf || errorSent) return;
+  if (!pdf || errorSent || cleaning || suspended) return;
   const visibleTop = pagesEl.scrollTop;
-  const from = Math.max(0, visibleTop - 400);
-  const to = visibleTop + pagesEl.clientHeight + 600;
-  for (const [index, page] of pages.entries()) {
-    const visible =
-      !page.element.hidden &&
-      page.top + page.displayHeight >= from &&
-      page.top <= to;
-    if (!visible) {
+  const from = Math.max(0, visibleTop - 160);
+  const to = visibleTop + pagesEl.clientHeight + 256;
+  for (const page of residentPages) {
+    if (
+      page.element.hidden ||
+      page.top + page.displayHeight < from ||
+      page.top > to
+    )
       clearTiles(page);
-      continue;
-    }
+  }
+  let low = 0,
+    high = pages.length - 1;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (pages[mid].top + pages[mid].displayHeight < from) low = mid + 1;
+    else high = mid;
+  }
+  const start = prefs.mode === "pages" ? current.page - 1 : low;
+  for (let index = start; index < pages.length; index++) {
+    const page = pages[index];
+    if (page.element.hidden || page.top > to) break;
     const first = Math.max(0, Math.floor((from - page.top) / tileHeight));
     const last = Math.min(
       Math.ceil(page.displayHeight / tileHeight) - 1,
@@ -214,7 +235,7 @@ function renderVisible() {
         page.tiles.delete(number);
       }
     }
-    for (let number = first; number <= last && activeRenders < 2; number++) {
+    for (let number = first; number <= last && activeRenders < 1; number++) {
       if (!page.tiles.has(number)) void renderTile(page, index + 1, number);
     }
   }
@@ -224,13 +245,20 @@ async function renderTile(page: Page, pageNumber: number, number: number) {
   const canvas = document.createElement("canvas");
   const tile: Tile = { canvas, generation: version };
   page.tiles.set(number, tile);
+  residentPages.add(page);
+  clearTimeout(cleanupTimer);
   activeRenders++;
   let scratch: HTMLCanvasElement | undefined;
   try {
     const width = pagesEl.clientWidth,
       y = number * tileHeight,
       height = Math.min(tileHeight, page.displayHeight - y);
-    const pixelBudget = renderOptions.highQuality ? 6_000_000 : 2_000_000;
+    // Share the canvas budget across the viewport and the small prefetch region.
+    const pixelBudget = Math.min(
+      renderOptions.highQuality ? 3_000_000 : 1_500_000,
+      ((renderOptions.highQuality ? 12_000_000 : 4_000_000) * height) /
+        (pagesEl.clientHeight + 2 * tileHeight),
+    );
     const displayScale = Math.min(
       window.devicePixelRatio || 1,
       renderOptions.highQuality ? 3 : 1.5,
@@ -241,7 +269,7 @@ async function renderTile(page: Page, pageNumber: number, number: number) {
           displayScale * 1.35,
           renderOptions.highQuality ? 4 : 2,
           Math.sqrt(
-            (renderOptions.highQuality ? 8_000_000 : 3_000_000) /
+            (renderOptions.highQuality ? 4_000_000 : 2_000_000) /
               (width * height),
           ),
         )
@@ -317,7 +345,22 @@ async function renderTile(page: Page, pageNumber: number, number: number) {
     activeRenders--;
     if (page.tiles.size === 0) page.pdf.cleanup();
     queueRender();
+    scheduleCleanup();
   }
+}
+function scheduleCleanup() {
+  clearTimeout(cleanupTimer);
+  cleanupTimer = setTimeout(() => {
+    if (activeRenders !== 0 || !pdf || cleaning) return;
+    cleaning = true;
+    void pdf
+      .cleanup()
+      .catch(() => undefined)
+      .finally(() => {
+        cleaning = false;
+        queueRender();
+      });
+  }, 1500);
 }
 function applyRenderOptions(value: unknown) {
   const next = normalizeReaderOptions(value);
@@ -325,6 +368,7 @@ function applyRenderOptions(value: unknown) {
     next.antiAliasing !== renderOptions.antiAliasing ||
     next.highQuality !== renderOptions.highQuality;
   renderOptions = next;
+  updateTouchAction();
   pagesEl.style.backgroundColor = next.darkPdf ? "#fff" : "";
   pagesEl.style.filter = next.darkPdf ? "invert(0.9) hue-rotate(180deg)" : "";
   if (redraw) {
@@ -364,6 +408,7 @@ async function open(command: Record<string, unknown>) {
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
       const viewport = page.getViewport({ scale: 1 });
+      page.cleanup();
       const element = document.createElement("div");
       element.className = "page";
       element.setAttribute("aria-label", `Сторінка ${i}`);
@@ -387,8 +432,62 @@ async function open(command: Record<string, unknown>) {
     fail(error);
   }
 }
+async function cover(command: Record<string, unknown>) {
+  if (loadingTask) return;
+  const canvas = document.createElement("canvas");
+  try {
+    if (typeof command.uri !== "string" || !command.uri.startsWith("file://"))
+      throw new Error("Local PDF required");
+    loadingTask = getDocument({
+      url: command.uri,
+      useWorkerFetch: false,
+      BinaryDataFactory: EmbeddedBinaryDataFactory,
+      cMapUrl: "cmaps/",
+      cMapPacked: true,
+      standardFontDataUrl: "standard_fonts/",
+      wasmUrl: "wasm/",
+      disableAutoFetch: true,
+      disableStream: true,
+      isOffscreenCanvasSupported: false,
+    });
+    const document = await loadingTask.promise;
+    const page = await document.getPage(1);
+    const raw = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({
+      scale: Math.min(
+        160 / raw.width,
+        240 / Math.min(raw.height, raw.width * 1.5),
+      ),
+    });
+    canvas.width = Math.max(1, Math.ceil(viewport.width));
+    canvas.height = Math.max(1, Math.min(240, Math.ceil(viewport.height)));
+    const context = canvas.getContext("2d", { alpha: false })!;
+    await page.render({ canvas, canvasContext: context, viewport }).promise;
+    const data = canvas.toDataURL("image/jpeg", 0.72).split(",")[1];
+    await loadingTask.destroy();
+    loadingTask = undefined;
+    send("cover", { data });
+  } catch {
+    await loadingTask?.destroy().catch(() => undefined);
+    loadingTask = undefined;
+    send("coverError");
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
 window.readerCommand = (command) => {
   switch (command.type) {
+    case "activity":
+      suspended = command.active !== true;
+      if (suspended) {
+        generation++;
+        for (const page of residentPages) clearTiles(page);
+        scheduleCleanup();
+      } else queueRender();
+      break;
+    case "cover":
+      void cover(command);
+      break;
     case "open":
       void open(command);
       break;
@@ -491,6 +590,73 @@ type Pinch = {
   fractionX: number;
 };
 let pinch: Pinch | undefined;
+let drag:
+  | {
+      x: number;
+      y: number;
+      scroll: number;
+      pan: number;
+      dx: number;
+      moved: boolean;
+    }
+  | undefined;
+pagesEl.addEventListener(
+  "touchstart",
+  (event) => {
+    if (
+      event.touches.length !== 1 ||
+      !renderOptions.panZoomedPage ||
+      prefs.width <= 1 ||
+      !pages.length
+    )
+      return;
+    const touch = event.touches[0];
+    drag = {
+      x: touch.clientX,
+      y: touch.clientY,
+      scroll: pagesEl.scrollTop,
+      pan: prefs.pan,
+      dx: 0,
+      moved: false,
+    };
+  },
+  { passive: true },
+);
+pagesEl.addEventListener(
+  "touchmove",
+  (event) => {
+    if (!drag || pinch || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - drag.x,
+      dy = touch.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+    event.preventDefault();
+    if (!drag.moved) {
+      clearTimeout(tapTimer);
+      send("scroll");
+      drag.moved = true;
+    }
+    const overflow = pagesEl.clientWidth * (prefs.width - 1);
+    drag.dx = clamp(dx, -overflow * (1 - drag.pan), overflow * drag.pan);
+    pagesEl.scrollTop = drag.scroll - dy;
+    pagesEl.style.transform = "translateX(" + drag.dx + "px)";
+  },
+  { passive: false },
+);
+function finishDrag() {
+  const gesture = drag;
+  drag = undefined;
+  if (!gesture || pinch || !gesture.moved) return;
+  pagesEl.style.transform = "";
+  suppressTapUntil = performance.now() + 400;
+  const overflow = pagesEl.clientWidth * (prefs.width - 1);
+  updatePrefs({
+    ...prefs,
+    pan: clamp(gesture.pan - gesture.dx / Math.max(1, overflow), 0, 1),
+  });
+}
+pagesEl.addEventListener("touchend", finishDrag, { passive: true });
+pagesEl.addEventListener("touchcancel", finishDrag, { passive: true });
 function zoomAt(
   width: number,
   anchor: Position,
@@ -539,6 +705,8 @@ pagesEl.addEventListener(
     if (event.touches.length !== 2 || !pdf || pages.length !== pdf.numPages)
       return;
     event.preventDefault();
+    drag = undefined;
+    pagesEl.style.transform = "";
     clearTimeout(tapTimer);
     down.active = false;
     send("scroll");

@@ -8,7 +8,11 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+  initialWindowMetrics,
+} from "react-native-safe-area-context";
 import {
   router,
   useFocusEffect,
@@ -28,7 +32,6 @@ import {
 } from "../../components/ui";
 import { useTheme } from "../../theme/ThemeProvider";
 import {
-  addBookmark,
   documentFile,
   getBookmarks,
   getDocument,
@@ -66,6 +69,8 @@ export default function ReaderScreen() {
   const { colors, isDark } = useTheme();
   const isFocused = useIsFocused();
   const awakeTag = useId();
+  const insets = useSafeAreaInsets();
+  const topInset = initialWindowMetrics?.insets.top ?? 24;
   const [readerOptions, setReaderOptions] = useState<ReaderOptions>(
     DEFAULT_READER_OPTIONS,
   );
@@ -89,7 +94,6 @@ export default function ReaderScreen() {
   const [bookmarksVisible, setBookmarksVisible] = useState(false);
   const [jumpVisible, setJumpVisible] = useState(false);
   const [pageInput, setPageInput] = useState("1");
-  const [bookmarkBusy, setBookmarkBusy] = useState(false);
 
   const command = useCallback((value: object) => {
     web.current?.injectJavaScript(
@@ -179,6 +183,9 @@ export default function ReaderScreen() {
         session.current = value;
         setData(value);
         setReaderOptions(options);
+        setFullScreen(options.autoFullscreen);
+        setBars(!options.autoFullscreen);
+        setFooterVisible(!options.autoFullscreen);
         setPosition(value.position);
         setPageCount(value.pages);
         setBookmarks(marks);
@@ -197,6 +204,7 @@ export default function ReaderScreen() {
   }, [id, attempt, persist]);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
+      command({ type: "activity", active: state === "active" && isFocused });
       if (state !== "active" && isFocused) {
         command({ type: "snapshot" });
         void persist();
@@ -204,6 +212,12 @@ export default function ReaderScreen() {
     });
     return () => subscription.remove();
   }, [command, persist, isFocused]);
+  useEffect(() => {
+    command({
+      type: "activity",
+      active: isFocused && AppState.currentState === "active",
+    });
+  }, [isFocused, loaded, command]);
   useEffect(() => {
     command({ type: "theme", light: !isDark });
   }, [isDark, command, loaded]);
@@ -249,6 +263,10 @@ export default function ReaderScreen() {
     if (!message || !value) return;
     switch (message.type) {
       case "ready":
+        command({
+          type: "activity",
+          active: isFocused && AppState.currentState === "active",
+        });
         command({ type: "theme", light: !isDark });
         command({
           type: "open",
@@ -297,18 +315,6 @@ export default function ReaderScreen() {
       type: "go",
       position: normalizePosition({ page, ratio }, pageCount),
     });
-  const mark = async () => {
-    if (bookmarkBusy) return;
-    setBookmarkBusy(true);
-    try {
-      await addBookmark(id, session.current?.position ?? position);
-      setBookmarks(await getBookmarks(id));
-    } catch (failure) {
-      Alert.alert("Не вдалося додати закладку", errorMessage(failure));
-    } finally {
-      setBookmarkBusy(false);
-    }
-  };
   const close = () => {
     command({ type: "snapshot" });
     void persist();
@@ -320,7 +326,7 @@ export default function ReaderScreen() {
       edges={
         fullScreen ? ["left", "right"] : ["top", "bottom", "left", "right"]
       }
-      style={{ flex: 1, backgroundColor: colors.bg }}
+      style={{ flex: 1, backgroundColor: colors.surface }}
     >
       {isFocused && (
         <StatusBar hidden={fullScreen} style={isDark ? "light" : "dark"} />
@@ -332,7 +338,8 @@ export default function ReaderScreen() {
             styles.row,
             {
               paddingHorizontal: 10,
-              minHeight: 58,
+              paddingTop: fullScreen ? Math.max(insets.top, topInset) : 0,
+              minHeight: 58 + (fullScreen ? Math.max(insets.top, topInset) : 0),
               borderBottomWidth: 1,
               borderColor: colors.line,
             },
@@ -350,12 +357,14 @@ export default function ReaderScreen() {
           >
             {data?.document.name ?? "Читач"}
           </Text>
-          <IconButton
-            icon="bookmarks-outline"
-            label="Закладки документа"
-            onPress={() => setBookmarksVisible(true)}
-            disabled={!loaded}
-          />
+          {bookmarks.length > 0 && (
+            <IconButton
+              icon="bookmarks-outline"
+              label="Закладки документа"
+              onPress={() => setBookmarksVisible(true)}
+              disabled={!loaded}
+            />
+          )}
           <IconButton
             icon={fullScreen ? "contract-outline" : "expand-outline"}
             label={
@@ -489,16 +498,6 @@ export default function ReaderScreen() {
             }}
           >{`${position.page} / ${pageCount || "…"}`}</Button>
           <IconButton
-            icon={
-              bookmarks.some((bookmark) => bookmark.page === position.page)
-                ? "bookmark"
-                : "bookmark-outline"
-            }
-            label="Зберегти закладку в цьому місці"
-            disabled={!loaded || bookmarkBusy}
-            onPress={() => void mark()}
-          />
-          <IconButton
             icon="chevron-forward"
             label="Наступна сторінка"
             disabled={!loaded || position.page >= pageCount}
@@ -545,7 +544,7 @@ export default function ReaderScreen() {
       >
         {bookmarks.length === 0 && (
           <Text style={{ color: colors.muted, paddingVertical: 20 }}>
-            Познач цікаве місце кнопкою закладки внизу читача.
+            Збережених закладок немає.
           </Text>
         )}
         {bookmarks.map((bookmark) => (

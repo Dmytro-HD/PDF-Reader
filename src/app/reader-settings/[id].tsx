@@ -191,7 +191,7 @@ export default function ReaderSettingsScreen() {
     </Pressable>
   );
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }}>
       <View
         style={[
           styles.row,

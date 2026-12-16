@@ -44,7 +44,7 @@ export default function IncomingScreen() {
     };
   }, [request, attempt]);
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }}>
       <View style={{ flex: 1, padding: 28, justifyContent: "center", gap: 20 }}>
         {failure ? (
           <>

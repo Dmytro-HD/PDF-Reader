@@ -69,6 +69,7 @@ async function connect() {
       await tx.execAsync(MIGRATION_2);
     });
   libraryDirectory().create({ intermediates: true, idempotent: true });
+  coverDirectory().create({ intermediates: true, idempotent: true });
   // Recover interrupted deletions first. The tombstone is durable before touching the file.
   const removed = await db.getAllAsync<DocumentRecord>(
     "SELECT * FROM documents WHERE deleted = 1",
@@ -87,6 +88,17 @@ async function connect() {
       file instanceof File &&
       (/\.partial$/.test(file.name) ||
         (/^[a-z0-9-]+\.pdf$/.test(file.name) && !known.has(file.name)))
+    )
+      file.delete();
+  }
+  const coverIds = new Set(
+    rows.map((row) => row.filename.replace(/\.pdf$/, "")),
+  );
+  for (const file of coverDirectory().list()) {
+    if (
+      file instanceof File &&
+      (!coverIds.has(file.name.replace(/\.jpg$/, "")) ||
+        file.name.endsWith(".partial"))
     )
       file.delete();
   }
@@ -271,6 +283,8 @@ export const deleteDocument = (row: DocumentRecord) =>
     await db.runAsync("UPDATE documents SET deleted = 1 WHERE id = ?", row.id);
     const file = documentFile(row);
     if (file.exists) file.delete();
+    const cover = coverFile(row.id);
+    if (cover.exists) cover.delete();
     await db.runAsync("DELETE FROM documents WHERE id = ?", row.id);
   });
 export const openDocument = (id: string) =>
@@ -505,3 +519,35 @@ export const setReaderOptions = (options: ReaderOptions) =>
       JSON.stringify(normalizeReaderOptions(options)),
     );
   });
+
+export const coverDirectory = () => new Directory(Paths.cache, "pdf-covers-v1");
+function coverFile(id: string) {
+  if (!/^[a-z0-9-]+$/.test(id)) throw new Error("Invalid cover ID");
+  return new File(coverDirectory(), id + ".jpg");
+}
+export async function getCoverUris(): Promise<Record<string, string>> {
+  await database();
+  const result: Record<string, string> = {};
+  for (const file of coverDirectory().list()) {
+    if (file instanceof File && /^[a-z0-9-]+\.jpg$/.test(file.name))
+      result[file.name.slice(0, -4)] = file.uri;
+  }
+  return result;
+}
+export function saveCover(id: string, data: string): Promise<string> {
+  return write(async () => {
+    if (data.length > 90_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data))
+      throw new Error("Invalid thumbnail");
+    if (!(await getDocument(id))) throw new Error("Document removed");
+    coverDirectory().create({ intermediates: true, idempotent: true });
+    const partial = new File(coverDirectory(), id + ".partial");
+    const target = coverFile(id);
+    try {
+      partial.write(data, { encoding: "base64" });
+      partial.move(target, { overwrite: true });
+      return target.uri;
+    } finally {
+      if (partial.exists) partial.delete();
+    }
+  });
+}

@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   Alert,
   FlatList,
   Pressable,
@@ -9,7 +10,9 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useIsFocused } from "expo-router";
+import { CoverGenerator } from "../components/CoverGenerator";
+import { DocumentRow, PdfCover } from "../components/DocumentRow";
 import * as Sharing from "expo-sharing";
 import {
   Button,
@@ -17,7 +20,6 @@ import {
   IconButton,
   Sheet,
   errorMessage,
-  formatSize,
   styles,
 } from "../components/ui";
 import { useTheme } from "../theme/ThemeProvider";
@@ -26,14 +28,54 @@ import {
   documentFile,
   favoriteDocument,
   getDocuments,
+  getCoverUris,
   importDocument,
   renameDocument,
   type DocumentRecord,
 } from "../services/storage";
 
+const viewabilityConfig = {
+  minimumViewTime: 300,
+  itemVisiblePercentThreshold: 10,
+};
 type Sort = "recent" | "added" | "name";
 export default function LibraryScreen() {
   const { colors } = useTheme();
+  const focused = useIsFocused();
+  const [foreground, setForeground] = useState(
+    AppState.currentState === "active",
+  );
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) =>
+      setForeground(state === "active"),
+    );
+    return () => subscription.remove();
+  }, []);
+  const [covers, setCovers] = useState<Record<string, string>>({});
+  const [failedCovers, setFailedCovers] = useState<Set<string>>(new Set());
+  const [visibleIds, setVisibleIds] = useState<string[]>([]);
+  const [idle, setIdle] = useState(true);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: { item: DocumentRecord }[] }) => {
+      setVisibleIds(viewableItems.map((item) => item.item.id));
+    },
+    [],
+  );
+  const coverComplete = useCallback((id: string, uri: string | null) => {
+    if (uri) setCovers((previous) => ({ ...previous, [id]: uri }));
+    else setFailedCovers((previous) => new Set(previous).add(id));
+  }, []);
+  const pauseCovers = () => {
+    clearTimeout(idleTimer.current);
+    setIdle(false);
+  };
+  const resumeCovers = () => {
+    clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => setIdle(true), 500);
+  };
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -47,7 +89,12 @@ export default function LibraryScreen() {
   const [newName, setNewName] = useState("");
   const load = useCallback(async () => {
     try {
-      setDocuments(await getDocuments());
+      const [rows, thumbnails] = await Promise.all([
+        getDocuments(),
+        getCoverUris(),
+      ]);
+      setDocuments(rows);
+      setCovers(thumbnails);
       setError("");
     } catch (failure) {
       setError(errorMessage(failure));
@@ -57,11 +104,16 @@ export default function LibraryScreen() {
   }, []);
   useFocusEffect(
     useCallback(() => {
+      setIdle(true);
       void load();
+      return () => clearTimeout(idleTimer.current);
     }, [load]),
   );
-  const open = (document: DocumentRecord) =>
-    router.push({ pathname: "/reader/[id]", params: { id: document.id } });
+  const open = useCallback(
+    (document: DocumentRecord) =>
+      router.push({ pathname: "/reader/[id]", params: { id: document.id } }),
+    [],
+  );
   const run = async (operation: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -99,21 +151,21 @@ export default function LibraryScreen() {
     );
   }, [documents, favorites, search, sort]);
   const recent = documents.find((row) => row.openedAt > 0);
-  const progress = (row: DocumentRecord) =>
-    row.pages
-      ? Math.min(
-          100,
-          Math.round(((row.page - 1 + row.ratio) / row.pages) * 100),
-        )
-      : 0;
   const labels: Record<Sort, string> = {
     recent: "Останнє читання",
     added: "Дата додавання",
     name: "Назва",
   };
+  const coverId =
+    focused && foreground && idle
+      ? visibleIds.find((id) => !covers[id] && !failedCovers.has(id))
+      : undefined;
+  const coverDocument = coverId
+    ? documents.find((row) => row.id === coverId)
+    : undefined;
   return (
     <SafeAreaView
-      style={{ flex: 1, backgroundColor: colors.bg }}
+      style={{ flex: 1, backgroundColor: colors.surface }}
       edges={["top", "left", "right"]}
     >
       <View
@@ -146,6 +198,18 @@ export default function LibraryScreen() {
       </View>
       <FlatList
         data={visible}
+        style={{ backgroundColor: colors.bg }}
+        initialNumToRender={8}
+        maxToRenderPerBatch={6}
+        updateCellsBatchingPeriod={50}
+        windowSize={5}
+        removeClippedSubviews
+        viewabilityConfig={viewabilityConfig}
+        onViewableItemsChanged={onViewableItemsChanged}
+        onScrollBeginDrag={pauseCovers}
+        onMomentumScrollBegin={pauseCovers}
+        onScrollEndDrag={resumeCovers}
+        onMomentumScrollEnd={resumeCovers}
         keyExtractor={(item) => item.id}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -215,11 +279,7 @@ export default function LibraryScreen() {
                   ОСТАННІЙ ДОКУМЕНТ
                 </Text>
                 <View style={styles.row}>
-                  <Icon
-                    name="document-text-outline"
-                    color={colors.accent}
-                    size={30}
-                  />
+                  <PdfCover uri={covers[recent.id]} />
                   <View style={{ flex: 1, gap: 4 }}>
                     <Text
                       numberOfLines={1}
@@ -325,99 +385,21 @@ export default function LibraryScreen() {
           </View>
         }
         renderItem={({ item }) => (
-          <View
-            style={{
-              backgroundColor: colors.surface,
-              borderWidth: 1,
-              borderColor: colors.line,
-              borderRadius: 10,
-              padding: 12,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 12,
-            }}
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={"Відкрити " + item.name}
-              onPress={() => open(item)}
-              style={{
-                flex: 1,
-                flexDirection: "row",
-                gap: 12,
-                alignItems: "center",
-              }}
-            >
-              <View
-                style={{
-                  width: 44,
-                  height: 56,
-                  borderRadius: 7,
-                  backgroundColor: colors.soft,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 2,
-                }}
-              >
-                <Icon
-                  name="document-text-outline"
-                  color={colors.accent}
-                  size={24}
-                />
-                <Text
-                  style={{
-                    fontSize: 8,
-                    fontWeight: "700",
-                    color: colors.accent,
-                  }}
-                >
-                  PDF
-                </Text>
-              </View>
-              <View style={{ flex: 1, gap: 6 }}>
-                <Text
-                  numberOfLines={2}
-                  style={{
-                    color: colors.text,
-                    fontSize: 15,
-                    fontWeight: "600",
-                    lineHeight: 21,
-                  }}
-                >
-                  {item.name}
-                </Text>
-                <Text style={{ color: colors.muted, fontSize: 12 }}>
-                  {formatSize(item.size)}
-                  {item.pages ? " · " + item.pages + " стор." : ""}
-                  {item.favorite ? " · ★" : ""}
-                </Text>
-                {item.openedAt > 0 && (
-                  <View
-                    style={{
-                      height: 2,
-                      backgroundColor: colors.line,
-                      borderRadius: 1,
-                    }}
-                  >
-                    <View
-                      style={{
-                        height: 2,
-                        backgroundColor: colors.accent,
-                        width: Math.max(1, progress(item)) + "%",
-                      }}
-                    />
-                  </View>
-                )}
-              </View>
-            </Pressable>
-            <IconButton
-              icon="ellipsis-vertical"
-              label={"Дії з " + item.name}
-              onPress={() => setSelected(item)}
-            />
-          </View>
+          <DocumentRow
+            item={item}
+            cover={covers[item.id]}
+            open={open}
+            onMenu={setSelected}
+          />
         )}
       />
+      {coverDocument && (
+        <CoverGenerator
+          key={coverDocument.id}
+          document={coverDocument}
+          onComplete={coverComplete}
+        />
+      )}
       <View style={{ position: "absolute", bottom: 24, right: 20 }}>
         <Button icon="add" disabled={busy} onPress={add}>
           {busy ? "Імпорт…" : "Додати PDF"}

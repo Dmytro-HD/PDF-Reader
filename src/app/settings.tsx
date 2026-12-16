@@ -75,6 +75,17 @@ export default function SettingsScreen() {
     description: string;
   }[] = [
     {
+      key: "autoFullscreen",
+      label: "Автоматичний повний екран",
+      description: "Відкривати документи з прихованими панелями.",
+    },
+    {
+      key: "panZoomedPage",
+      label: "Переміщення збільшеної сторінки",
+      description:
+        "При ширині понад 100% рухай сторінку одним пальцем у будь-якому напрямку.",
+    },
+    {
       key: "keepScreenOn",
       label: "Не вимикати екран",
       description: "Екран залишається ввімкненим під час читання.",
@@ -125,7 +136,7 @@ export default function SettingsScreen() {
     { value: "dark", label: "Темна", icon: "moon-outline" },
   ];
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface }}>
       <View
         style={[
           styles.row,
@@ -147,6 +158,7 @@ export default function SettingsScreen() {
         </Text>
       </View>
       <ScrollView
+        style={{ backgroundColor: colors.bg }}
         contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: 40 }}
       >
         {section("ОФОРМЛЕННЯ")}
@@ -314,7 +326,7 @@ export default function SettingsScreen() {
           }}
         >
           <Text style={{ color: colors.text, fontSize: 14, fontWeight: "600" }}>
-            PDF Reader · 0.2.0
+            PDF Reader · 0.3.0
           </Text>
           <Text style={{ color: colors.muted, fontSize: 11 }}>
             PDF.js · Apache License 2.0

@@ -159,12 +159,16 @@ export type ReaderOptions = {
   antiAliasing: boolean;
   darkPdf: boolean;
   highQuality: boolean;
+  autoFullscreen: boolean;
+  panZoomedPage: boolean;
 };
 export const DEFAULT_READER_OPTIONS: ReaderOptions = {
   keepScreenOn: false,
   antiAliasing: true,
   darkPdf: false,
-  highQuality: false,
+  highQuality: true,
+  autoFullscreen: false,
+  panZoomedPage: false,
 };
 export function normalizeReaderOptions(value: unknown): ReaderOptions {
   const input =
@@ -173,6 +177,8 @@ export function normalizeReaderOptions(value: unknown): ReaderOptions {
     keepScreenOn: input.keepScreenOn === true,
     antiAliasing: input.antiAliasing !== false,
     darkPdf: input.darkPdf === true,
-    highQuality: input.highQuality === true,
+    highQuality: input.highQuality !== false,
+    autoFullscreen: input.autoFullscreen === true,
+    panZoomedPage: input.panZoomedPage === true,
   };
 }
