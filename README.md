@@ -4,8 +4,8 @@ Android PDF-читач на React Native, TypeScript та Expo SDK 58. Верс�
 
 ## Завантаження та встановлення
 
-1. Відкрий [GitHub Release 0.4.0](https://github.com/Dmytro-HD/PDF-Reader/releases/tag/v0.4.0).
-2. У блоці **Assets** натисни **pdf-reader.apk** — не Source code. [Пряме завантаження APK](https://github.com/Dmytro-HD/PDF-Reader/releases/download/v0.4.0/pdf-reader.apk).
+1. Відкрий [останній реліз на GitHub](https://github.com/Dmytro-HD/PDF-Reader/releases/latest).
+2. У блоці **Assets** натисни **pdf-reader.apk** — не Source code. [Пряме завантаження APK](https://github.com/Dmytro-HD/PDF-Reader/releases/latest/download/pdf-reader.apk).
 3. Відкрий завантажений файл на Android. Якщо система попросить, дозволь встановлення з цього браузера або файлового застосунку.
 4. Натисни «Встановити». Для оновлення встановлюй новий APK поверх попереднього, щоб зберегти бібліотеку.
 
