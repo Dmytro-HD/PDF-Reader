@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { sendPdfRange } from "../services/pdfRange";
 import { View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
@@ -48,10 +49,20 @@ export function CoverGenerator({
     if (raw.length > 100_000 || done.current) return;
     try {
       const value = JSON.parse(raw);
-      if (value.type === "ready") {
+      if (value.type === "pdfRange") {
+        void sendPdfRange(document, value, (response) => {
+          if (alive.current && !done.current)
+            web.current?.injectJavaScript(
+              "window.readerCommand(" + JSON.stringify(response) + "); true;",
+            );
+        });
+      } else if (value.type === "ready") {
         web.current?.injectJavaScript(
           "window.readerCommand(" +
-            JSON.stringify({ type: "cover", uri: documentFile(document).uri }) +
+            JSON.stringify({
+              type: "cover",
+              size: documentFile(document).size,
+            }) +
             "); true;",
         );
       } else if (value.type === "cover" && typeof value.data === "string") {

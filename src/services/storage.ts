@@ -6,6 +6,8 @@ import { MIGRATION_2, SCHEMA, SCHEMA_VERSION } from "../domain/schema";
 import { isLocalPdfUri } from "../domain/incoming";
 import { commitImport } from "../domain/importOperation";
 import {
+  MAX_BYTES,
+  MAX_FILE_MB,
   normalizeReaderOptions,
   type ReaderOptions,
   normalizePosition,
@@ -131,7 +133,17 @@ export async function importDocument(): Promise<DocumentRecord | null> {
   });
   if (result.canceled) return null;
   const selected = result.assets[0];
-  return importPdfFile(selected.uri, selected.name, true);
+  try {
+    return await importPdfFile(selected.uri, selected.name);
+  } finally {
+    try {
+      const cached = new File(selected.uri);
+      if (cached.uri.startsWith(Paths.cache.uri) && cached.exists)
+        cached.delete();
+    } catch {
+      // Android may have already cleared the picker cache.
+    }
+  }
 }
 const externalImports = new Map<string, Promise<DocumentRecord>>();
 export function importExternalDocument(
@@ -146,7 +158,7 @@ export function importExternalDocument(
   const key = requestId || uri;
   let promise = externalImports.get(key);
   if (!promise) {
-    promise = importPdfFile(uri, name || "Імпортований PDF", false);
+    promise = importPdfFile(uri, name || "Імпортований PDF");
     externalImports.set(key, promise);
     void promise.catch(() => externalImports.delete(key));
     if (externalImports.size > 20)
@@ -157,20 +169,16 @@ export function importExternalDocument(
 async function importPdfFile(
   uri: string,
   name: string,
-  cleanupCache: boolean,
 ): Promise<DocumentRecord> {
   return write(async () => {
     const db = await database();
     const source = new File(uri);
-    const maxBytes = (await getFileLimit()) * 1024 * 1024;
     if (!source.exists)
       throw new Error(
         "Немає доступу до файла. Відкрий його через файловий застосунок ще раз.",
       );
-    if (source.size > maxBytes)
-      throw new Error(
-        `Ліміт PDF — ${Math.round(maxBytes / 1024 / 1024)} МБ. Зміни його в налаштуваннях або вибери менший файл.`,
-      );
+    if (source.size > MAX_BYTES)
+      throw new Error(`Ліміт PDF — ${MAX_FILE_MB} МБ. Вибери менший файл.`);
     if (Paths.availableDiskSpace < source.size + 12 * 1024 * 1024)
       throw new Error("Недостатньо вільного місця для імпорту PDF.");
     const id = makeId();
@@ -199,10 +207,8 @@ async function importPdfFile(
         row.size = partial.size;
         if (!row.size || (source.size > 0 && row.size !== source.size))
           throw new Error("Копіювання PDF не завершено або файл порожній.");
-        if (row.size > maxBytes)
-          throw new Error(
-            `Ліміт PDF — ${Math.round(maxBytes / 1024 / 1024)} МБ. Зміни його в налаштуваннях або вибери менший файл.`,
-          );
+        if (row.size > MAX_BYTES)
+          throw new Error(`Ліміт PDF — ${MAX_FILE_MB} МБ. Вибери менший файл.`);
         // Some content providers only expose a stream. Validate the private copy,
         // rather than requiring random-access reads on the incoming URI.
         const handle = partial.open(FileMode.ReadOnly);
@@ -243,12 +249,9 @@ async function importPdfFile(
         if (final.exists) final.delete();
       },
     });
-    // Never delete a file supplied by another app. Only our picker cache is disposable.
     try {
       if (existing && partial.exists && partial.uri.endsWith(".partial"))
         partial.delete();
-      if (cleanupCache && source.uri.startsWith(Paths.cache.uri))
-        source.delete();
     } catch {
       /* The OS may already have removed the cache entry. */
     }
@@ -406,23 +409,6 @@ export type ReaderPreset = {
   name: string;
   preferences: ReaderPreferences;
 };
-export async function getFileLimit(): Promise<75 | 100> {
-  const row = await (
-    await database()
-  ).getFirstAsync<{ value: string }>(
-    "SELECT value FROM settings WHERE key='fileLimit'",
-  );
-  return row?.value === "100" ? 100 : 75;
-}
-export const setFileLimit = (limit: 75 | 100) =>
-  write(async () => {
-    await (
-      await database()
-    ).runAsync(
-      "INSERT INTO settings(key,value) VALUES ('fileLimit',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-      String(limit === 100 ? 100 : 75),
-    );
-  });
 export const savePreferences = (id: string, preferences: ReaderPreferences) =>
   write(async () => {
     await (

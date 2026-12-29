@@ -17,7 +17,9 @@ export const DEFAULT_PREFERENCES: ReaderPreferences = {
   pan: 0.5,
   gap: 0,
 };
-export const MAX_BYTES = 75 * 1024 * 1024;
+export const MAX_FILE_MB = 250;
+export const MAX_BYTES = MAX_FILE_MB * 1024 * 1024;
+export const PDF_RANGE_BYTES = 256 * 1024;
 export const MIN_WIDTH = 0.25;
 export const MAX_WIDTH = 6;
 export function pinchWidth(
@@ -117,6 +119,7 @@ export function parseViewerMessage(
       typeof value !== "object" ||
       ![
         "ready",
+        "pdfRange",
         "loaded",
         "position",
         "preferences",
@@ -161,6 +164,7 @@ export type ReaderOptions = {
   highQuality: boolean;
   autoFullscreen: boolean;
   panZoomedPage: boolean;
+  protectZoom: boolean;
 };
 export const DEFAULT_READER_OPTIONS: ReaderOptions = {
   keepScreenOn: false,
@@ -169,6 +173,7 @@ export const DEFAULT_READER_OPTIONS: ReaderOptions = {
   highQuality: true,
   autoFullscreen: false,
   panZoomedPage: false,
+  protectZoom: false,
 };
 export function normalizeReaderOptions(value: unknown): ReaderOptions {
   const input =
@@ -180,5 +185,6 @@ export function normalizeReaderOptions(value: unknown): ReaderOptions {
     highQuality: input.highQuality !== false,
     autoFullscreen: input.autoFullscreen === true,
     panZoomedPage: input.panZoomedPage === true,
+    protectZoom: input.protectZoom === true,
   };
 }

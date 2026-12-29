@@ -30,6 +30,7 @@ import {
   errorMessage,
   styles,
 } from "../../components/ui";
+import { sendPdfRange } from "../../services/pdfRange";
 import { useTheme } from "../../theme/ThemeProvider";
 import {
   documentFile,
@@ -262,6 +263,13 @@ export default function ReaderScreen() {
     const value = session.current;
     if (!message || !value) return;
     switch (message.type) {
+      case "pdfRange": {
+        const target = web.current;
+        void sendPdfRange(value.document, message, (response) => {
+          if (target && web.current === target) command(response);
+        });
+        break;
+      }
       case "ready":
         command({
           type: "activity",
@@ -270,7 +278,7 @@ export default function ReaderScreen() {
         command({ type: "theme", light: !isDark });
         command({
           type: "open",
-          uri: documentFile(value.document).uri,
+          size: documentFile(value.document).size,
           position: value.position,
           preferences: value.preferences,
           renderOptions: value.options,

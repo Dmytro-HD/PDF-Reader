@@ -20,32 +20,27 @@ import {
 import { useTheme } from "../theme/ThemeProvider";
 import {
   getDocuments,
-  getFileLimit,
   getPresets,
   getReaderOptions,
   setReaderOptions,
-  setFileLimit,
   type ThemeSetting,
 } from "../services/storage";
-import { DEFAULT_READER_OPTIONS, type ReaderOptions } from "../domain/reader";
+import {
+  DEFAULT_READER_OPTIONS,
+  MAX_FILE_MB,
+  type ReaderOptions,
+} from "../domain/reader";
 export default function SettingsScreen() {
   const { colors, setting, changeTheme } = useTheme();
-  const [limit, setLimit] = useState<75 | 100>(75);
   const [usage, setUsage] = useState({ count: 0, size: 0, presets: 0 });
   const [ready, setReady] = useState(false);
   const [options, setOptions] = useState<ReaderOptions>(DEFAULT_READER_OPTIONS);
   const [optionsBusy, setOptionsBusy] = useState(false);
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      getFileLimit(),
-      getDocuments(),
-      getPresets(),
-      getReaderOptions(),
-    ])
-      .then(([value, docs, presets, readerOptions]) => {
+    void Promise.all([getDocuments(), getPresets(), getReaderOptions()])
+      .then(([docs, presets, readerOptions]) => {
         if (active) {
-          setLimit(value);
           setOptions(readerOptions);
           setUsage({
             count: docs.length,
@@ -84,6 +79,12 @@ export default function SettingsScreen() {
       label: "Переміщення збільшеної сторінки",
       description:
         "При ширині понад 100% рухай сторінку одним пальцем у будь-якому напрямку.",
+    },
+    {
+      key: "protectZoom",
+      label: "Захист від випадкового зуму",
+      description:
+        "Вимикає зум подвійним дотиком. Жест двома пальцями спрацьовує після помітного руху.",
     },
     {
       key: "keepScreenOn",
@@ -246,44 +247,8 @@ export default function SettingsScreen() {
           <Text style={{ color: colors.text, fontSize: 16, fontWeight: "600" }}>
             Максимальний розмір PDF
           </Text>
-          <View style={styles.row}>
-            {([75, 100] as const).map((value) => (
-              <Pressable
-                key={value}
-                accessibilityRole="radio"
-                accessibilityLabel={"Ліміт " + value + " МБ"}
-                accessibilityState={{ checked: limit === value }}
-                onPress={() =>
-                  void setFileLimit(value)
-                    .then(() => setLimit(value))
-                    .catch((error) =>
-                      Alert.alert("Помилка", errorMessage(error)),
-                    )
-                }
-                style={{
-                  flex: 1,
-                  padding: 14,
-                  borderRadius: 9,
-                  borderWidth: 1,
-                  borderColor: limit === value ? colors.accent : colors.line,
-                  backgroundColor:
-                    limit === value ? colors.soft : colors.surface,
-                  alignItems: "center",
-                }}
-              >
-                <Text
-                  style={{
-                    color: limit === value ? colors.accent : colors.text,
-                    fontWeight: "600",
-                  }}
-                >
-                  {value} МБ
-                </Text>
-              </Pressable>
-            ))}
-          </View>
           <Text style={{ color: colors.muted, fontSize: 13 }}>
-            Стандартний ліміт — 75 МБ.
+            До {MAX_FILE_MB} МБ на файл.
           </Text>
         </View>
         {section("БІБЛІОТЕКА")}
@@ -326,7 +291,7 @@ export default function SettingsScreen() {
           }}
         >
           <Text style={{ color: colors.text, fontSize: 14, fontWeight: "600" }}>
-            PDF Reader · 0.3.0
+            PDF Reader · 0.4.0
           </Text>
           <Text style={{ color: colors.muted, fontSize: 11 }}>
             PDF.js · Apache License 2.0

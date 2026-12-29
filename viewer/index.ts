@@ -1,6 +1,7 @@
 import {
   getDocument,
   GlobalWorkerOptions,
+  PDFDataRangeTransport,
   type PDFDocumentLoadingTask,
   type PDFDocumentProxy,
   type PDFPageProxy,
@@ -11,6 +12,8 @@ import {
   pinchWidth,
   normalizeReaderOptions,
   MAX_PAGES,
+  MAX_BYTES,
+  PDF_RANGE_BYTES,
   normalizePreferences,
   normalizePosition,
   pageGeometry,
@@ -47,6 +50,116 @@ class EmbeddedBinaryDataFactory {
     return Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
   }
 }
+type PendingRange = { id: number; begin: number; end: number };
+
+class LocalPdfTransport extends PDFDataRangeTransport {
+  private queue: PendingRange[] = [];
+  private active?: PendingRange & { bytes: Uint8Array; offset: number };
+  private sequence = 0;
+  private aborted = false;
+  private readonly failed: () => void;
+
+  constructor(size: number, failed: () => void) {
+    super(size, null, true);
+    this.failed = failed;
+  }
+
+  requestDataRange(begin: number, end: number) {
+    if (this.aborted) return;
+    this.queue.push({ id: ++this.sequence, begin, end });
+    this.startNext();
+  }
+
+  private startNext() {
+    if (this.active || this.aborted) return;
+    const next = this.queue.shift();
+    if (!next) return;
+    this.active = {
+      ...next,
+      bytes: new Uint8Array(next.end - next.begin),
+      offset: 0,
+    };
+    this.requestChunk();
+  }
+
+  private requestChunk() {
+    const range = this.active!;
+    const begin = range.begin + range.offset;
+    send("pdfRange", {
+      id: range.id,
+      begin,
+      end: Math.min(range.end, begin + PDF_RANGE_BYTES),
+    });
+  }
+
+  receive(command: Record<string, unknown>) {
+    const range = this.active;
+    if (!range || command.id !== range.id) return;
+    try {
+      if (
+        typeof command.data !== "string" ||
+        command.begin !== range.begin + range.offset
+      )
+        throw new Error("Missing PDF data");
+      const chunk = atob(command.data);
+      if (
+        chunk.length !==
+        Math.min(PDF_RANGE_BYTES, range.bytes.length - range.offset)
+      )
+        throw new Error("Incomplete PDF data");
+      for (let i = 0; i < chunk.length; i++)
+        range.bytes[range.offset + i] = chunk.charCodeAt(i);
+      range.offset += chunk.length;
+      if (range.offset < range.bytes.length) {
+        this.requestChunk();
+        return;
+      }
+      this.active = undefined;
+      this.onDataRange(range.begin, range.bytes);
+      this.startNext();
+    } catch {
+      this.abort();
+      this.failed();
+      void loadingTask?.destroy().catch(() => undefined);
+    }
+  }
+
+  abort() {
+    this.aborted = true;
+    this.queue = [];
+    this.active = undefined;
+  }
+}
+
+function loadPdf(size: unknown, thumbnail = false) {
+  if (
+    typeof size !== "number" ||
+    !Number.isSafeInteger(size) ||
+    size < 1 ||
+    size > MAX_BYTES
+  )
+    throw new Error("Invalid local PDF size");
+  rangeTransport = new LocalPdfTransport(size, () => {
+    if (thumbnail) send("coverError");
+    else fail(new Error("Could not read the local PDF"));
+  });
+  return getDocument({
+    range: rangeTransport,
+    rangeChunkSize: PDF_RANGE_BYTES,
+    useWorkerFetch: false,
+    BinaryDataFactory: EmbeddedBinaryDataFactory,
+    cMapUrl: "cmaps/",
+    cMapPacked: true,
+    standardFontDataUrl: "standard_fonts/",
+    wasmUrl: "wasm/",
+    disableAutoFetch: true,
+    disableStream: true,
+    disableWorkerRendering: true,
+    isOffscreenCanvasSupported: typeof OffscreenCanvas !== "undefined",
+    canvasMaxAreaInBytes: (thumbnail ? 8 : 48) * 1024 * 1024,
+  });
+}
+
 type Tile = {
   canvas: HTMLCanvasElement;
   task?: RenderTask;
@@ -63,6 +176,7 @@ type Page = {
 };
 let pdf: PDFDocumentProxy | undefined;
 let loadingTask: PDFDocumentLoadingTask | undefined;
+let rangeTransport: LocalPdfTransport | undefined;
 let prefs = normalizePreferences(null);
 let renderOptions = normalizeReaderOptions(null);
 let pages: Page[] = [];
@@ -202,7 +316,11 @@ function renderVisible() {
   if (!pdf || errorSent || cleaning || suspended) return;
   const visibleTop = pagesEl.scrollTop;
   const from = Math.max(0, visibleTop - 160);
-  const to = visibleTop + pagesEl.clientHeight + 256;
+  const visibleBottom = visibleTop + pagesEl.clientHeight;
+  const to = visibleBottom + 256;
+  let next:
+    | { page: Page; pageNumber: number; tile: number; priority: number }
+    | undefined;
   for (const page of residentPages) {
     if (
       page.element.hidden ||
@@ -235,10 +353,17 @@ function renderVisible() {
         page.tiles.delete(number);
       }
     }
-    for (let number = first; number <= last && activeRenders < 1; number++) {
-      if (!page.tiles.has(number)) void renderTile(page, index + 1, number);
+    if (activeRenders > 0) continue;
+    for (let tile = first; tile <= last; tile++) {
+      if (page.tiles.has(tile)) continue;
+      const top = page.top + tile * tileHeight;
+      const bottom = Math.min(top + tileHeight, page.top + page.displayHeight);
+      const priority = Math.max(visibleTop - bottom, top - visibleBottom, 0);
+      if (!next || priority < next.priority)
+        next = { page, pageNumber: index + 1, tile, priority };
     }
   }
+  if (next) void renderTile(next.page, next.pageNumber, next.tile);
 }
 async function renderTile(page: Page, pageNumber: number, number: number) {
   const version = generation;
@@ -286,7 +411,7 @@ async function renderTile(page: Page, pageNumber: number, number: number) {
       "px;image-rendering:" +
       (renderOptions.antiAliasing ? "auto" : "pixelated") +
       ";";
-    page.element.appendChild(canvas);
+
     const target = renderOptions.antiAliasing
       ? (scratch = document.createElement("canvas"))
       : canvas;
@@ -330,6 +455,7 @@ async function renderTile(page: Page, pageNumber: number, number: number) {
       output.imageSmoothingQuality = "high";
       output.drawImage(scratch, 0, 0, canvas.width, canvas.height);
     }
+    page.element.appendChild(canvas);
   } catch (error) {
     if (
       !(
@@ -379,27 +505,13 @@ function applyRenderOptions(value: unknown) {
 }
 
 async function open(command: Record<string, unknown>) {
-  if (pdf) return;
+  if (loadingTask) return;
   try {
-    const uri = command.uri;
-    if (typeof uri !== "string" || !uri.startsWith("file://"))
-      throw new Error("Local PDF required");
     prefs = normalizePreferences(command.preferences);
     applyRenderOptions(command.renderOptions);
     current = normalizePosition(command.position);
     status.textContent = "Відкриваємо PDF…";
-    loadingTask = getDocument({
-      url: uri,
-      useWorkerFetch: false,
-      BinaryDataFactory: EmbeddedBinaryDataFactory,
-      cMapUrl: "cmaps/",
-      cMapPacked: true,
-      standardFontDataUrl: "standard_fonts/",
-      wasmUrl: "wasm/",
-      disableAutoFetch: true,
-      disableStream: true,
-      isOffscreenCanvasSupported: false,
-    });
+    loadingTask = loadPdf(command.size);
     pdf = await loadingTask.promise;
     if (pdf.numPages > MAX_PAGES)
       throw new Error(
@@ -436,20 +548,7 @@ async function cover(command: Record<string, unknown>) {
   if (loadingTask) return;
   const canvas = document.createElement("canvas");
   try {
-    if (typeof command.uri !== "string" || !command.uri.startsWith("file://"))
-      throw new Error("Local PDF required");
-    loadingTask = getDocument({
-      url: command.uri,
-      useWorkerFetch: false,
-      BinaryDataFactory: EmbeddedBinaryDataFactory,
-      cMapUrl: "cmaps/",
-      cMapPacked: true,
-      standardFontDataUrl: "standard_fonts/",
-      wasmUrl: "wasm/",
-      disableAutoFetch: true,
-      disableStream: true,
-      isOffscreenCanvasSupported: false,
-    });
+    loadingTask = loadPdf(command.size, true);
     const document = await loadingTask.promise;
     const page = await document.getPage(1);
     const raw = page.getViewport({ scale: 1 });
@@ -477,6 +576,10 @@ async function cover(command: Record<string, unknown>) {
 }
 window.readerCommand = (command) => {
   switch (command.type) {
+    case "pdfRangeData":
+    case "pdfRangeError":
+      rangeTransport?.receive(command);
+      break;
     case "activity":
       suspended = command.active !== true;
       if (suspended) {
@@ -578,6 +681,7 @@ function anchorAt(y: number): Position {
 }
 type Pinch = {
   distance: number;
+  activated: boolean;
   width: number;
   nextWidth: number;
   x: number;
@@ -717,6 +821,7 @@ pagesEl.addEventListener(
     const anchor = anchorAt(y);
     pinch = {
       distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+      activated: !renderOptions.protectZoom,
       width: prefs.width,
       nextWidth: prefs.width,
       x,
@@ -737,11 +842,17 @@ pagesEl.addEventListener(
     if (!pinch || event.touches.length !== 2) return;
     event.preventDefault();
     const [a, b] = Array.from(event.touches);
-    pinch.nextWidth = pinchWidth(
-      pinch.width,
-      pinch.distance,
-      Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
-    );
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (!pinch.activated) {
+      if (
+        Math.abs(distance - pinch.distance) <
+        Math.max(16, pinch.distance * 0.08)
+      )
+        return;
+      pinch.activated = true;
+      pinch.distance = distance;
+    }
+    pinch.nextWidth = pinchWidth(pinch.width, pinch.distance, distance);
     // Use the untransformed viewport for coordinates while the preview is scaled.
     pinch.targetX = (a.clientX + b.clientX) / 2 - pinch.left;
     pinch.targetY = (a.clientY + b.clientY) / 2 - pinch.top;
@@ -764,6 +875,10 @@ function finishPinch(event: TouchEvent) {
   pinch = undefined;
   pagesEl.style.transform = "";
   suppressTapUntil = performance.now() + 400;
+  if (!gesture.activated || event.type === "touchcancel") {
+    zoomHud.hidden = true;
+    return;
+  }
   zoomAt(
     gesture.nextWidth,
     gesture.anchor,
@@ -812,6 +927,7 @@ pagesEl.addEventListener("pointerup", (event) => {
     Math.hypot(event.clientX - down.x, event.clientY - down.y) < 8
   ) {
     if (
+      !renderOptions.protectZoom &&
       time - lastTap.time < 300 &&
       Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 30 &&
       pages.length
@@ -831,7 +947,9 @@ pagesEl.addEventListener("pointerup", (event) => {
       lastTap.time = 0;
     } else {
       lastTap = { x: event.clientX, y: event.clientY, time };
-      tapTimer = setTimeout(() => send("toggle"), 260);
+      clearTimeout(tapTimer);
+      if (renderOptions.protectZoom) send("toggle");
+      else tapTimer = setTimeout(() => send("toggle"), 260);
     }
   }
   down.active = false;
